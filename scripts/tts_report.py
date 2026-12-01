@@ -32,6 +32,7 @@ import io
 import time
 import wave
 import base64
+import struct
 import argparse
 import subprocess
 from datetime import datetime
@@ -271,6 +272,80 @@ def wav_headers_and_data(raw):
     return params, frames
 
 
+def trim_silence(raw, silence_thresh=300, keep_ms=20):
+    """裁掉 wav 开头的低幅静音/淡入段，只保留 keep_ms 的保护边距。
+
+    背景：MiMo 每段合成的 wav 开头自带约 0.2~0.3s 的弱起音（峰值远低于
+    正常语音），手机直放能听清，但蓝牙音箱经有损编码+DSP 门限后会被削掉，
+    导致「每句第一个字听不清」。这里把这段低幅静音裁掉，让第一个音节的
+    attack 直接打到正常响度。
+    """
+    bio = io.BytesIO(raw)
+    w = wave.open(bio, "rb")
+    params = w.getparams()
+    nch, sw, fr = params.nchannels, params.sampwidth, params.framerate
+    frames = w.readframes(w.getnframes())
+    w.close()
+
+    n = len(frames) // (nch * sw)
+    step = max(1, fr // 100)  # 10ms 窗口
+    first_loud = n  # 首个超过阈值的样本位置
+    for i in range(0, n, step):
+        seg = frames[i * nch * sw:(i + step) * nch * sw]
+        cnt = len(seg) // (nch * sw)
+        if cnt == 0:
+            continue
+        vals = struct.unpack("<%dh" % (cnt * nch), seg[:cnt * nch * sw])
+        if max(abs(v) for v in vals) > silence_thresh:
+            first_loud = i
+            break
+
+    cut = max(0, first_loud - int(fr * keep_ms / 1000.0))
+    if cut == 0:
+        return raw  # 没有可裁的静音，原样返回
+    trimmed = frames[cut * nch * sw:]
+
+    out = io.BytesIO()
+    w = wave.open(out, "wb")
+    w.setparams(params)
+    w.writeframes(trimmed)
+    w.close()
+    return out.getvalue()
+
+
+def normalize_audio(raw, target_peak=0.95):
+    """对整段 wav 做峰值归一化，把整体响度拉满，避免起音能量偏低。
+
+    用 16bit PCM 的峰值做线性增益，让最大样本达到 target_peak * 32767。
+    若音频已经足够响（峰值 >= target_peak），则不做衰减，避免削波失真。
+    """
+    bio = io.BytesIO(raw)
+    w = wave.open(bio, "rb")
+    params = w.getparams()
+    nch, sw = params.nchannels, params.sampwidth
+    frames = w.readframes(w.getnframes())
+    w.close()
+    if sw != 2:
+        return raw  # 非 16bit 不处理
+
+    n = len(frames) // (nch * sw)
+    vals = list(struct.unpack("<%dh" % (n * nch), frames[:n * nch * sw]))
+    peak = max(abs(v) for v in vals) if vals else 0
+    if peak == 0:
+        return raw
+    target = int(target_peak * 32767)
+    if peak >= target:
+        return raw  # 已经足够响，不衰减
+    gain = target / peak
+    vals = [max(-32768, min(32767, int(v * gain))) for v in vals]
+    out = io.BytesIO()
+    w = wave.open(out, "wb")
+    w.setparams(params)
+    w.writeframes(struct.pack("<%dh" % len(vals), *vals))
+    w.close()
+    return out.getvalue()
+
+
 def concat_wavs(wav_list):
     """拼接多个 wav 字节，返回合并后的 wav 字节。"""
     if not wav_list:
@@ -324,6 +399,9 @@ def synth_to_mp3(api_key, voice, speech_text, style, out_path):
         if wav is None:
             print(f"❌ 第 {i} 段失败", flush=True)
             return None
+        # 句首去静音 + 响度归一化，解决蓝牙音箱「第一个字听不清」
+        wav = trim_silence(wav)
+        wav = normalize_audio(wav)
         wavs.append(wav)
         if i < len(chunks):
             time.sleep(1.0)
