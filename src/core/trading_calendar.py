@@ -40,6 +40,25 @@ except ImportError:
 # Market -> exchange code (exchange-calendars)
 MARKET_EXCHANGE = {"cn": "XSHG", "hk": "XHKG", "us": "XNYS", "jp": "XTKS", "kr": "XKRX", "tw": "XTAI"}
 
+# 2027 A-share (CN) weekday market holidays not yet covered by exchange-calendars.
+# The library's XSHG holiday table is hardcoded through 2026 (last entry 2026-10-07
+# in exchange-calendars 4.13.4), which also caps the calendar's bound_max at
+# 2026-12-31: any 2027 lookup raises DateOutOfBounds and would otherwise fail-open
+# to True. Dates below follow the State Council 2027 holiday schedule
+# (国办发明电〔2026〕10号); adjusted weekend workdays are not sessions and remain
+# excluded by the weekday rule. Remove this override once upstream ships 2027 data.
+_CN_2027_HOLIDAYS = frozenset({
+    date(2027, 1, 1),
+    date(2027, 2, 5), date(2027, 2, 8), date(2027, 2, 9),
+    date(2027, 2, 10), date(2027, 2, 11), date(2027, 2, 12),
+    date(2027, 4, 5),
+    date(2027, 5, 3), date(2027, 5, 4), date(2027, 5, 5),
+    date(2027, 6, 9),
+    date(2027, 9, 15),
+    date(2027, 10, 1), date(2027, 10, 4), date(2027, 10, 5),
+    date(2027, 10, 6), date(2027, 10, 7),
+})
+
 # Market -> IANA timezone for "today"
 MARKET_TIMEZONE = {
     "cn": "Asia/Shanghai",
@@ -161,6 +180,11 @@ def is_market_open(market: str, check_date: date) -> bool:
     Returns:
         True if trading day (or fail-open), False otherwise
     """
+    if market == "cn" and check_date.year == 2027:
+        # XSHG calendar in exchange-calendars 4.13.x is bounded at 2026-12-31;
+        # resolve 2027 locally so holiday/weekend dates return False instead of
+        # falling through to the out-of-bounds fail-open path.
+        return check_date.weekday() < 5 and check_date not in _CN_2027_HOLIDAYS
     if not _XCALS_AVAILABLE:
         return True
     ex = MARKET_EXCHANGE.get(market)
