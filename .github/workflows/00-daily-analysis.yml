@@ -38,7 +38,15 @@ jobs:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE_RUN: ${{ github.event.inputs.force_run }}
         run: |
+          # 手动强制验证（force_run=true）时跳过去重锁，否则当天已有成功 run 就无法补跑验证。
+          # Worker / 日常触发不带 force_run，不受影响。
+          if [ "$FORCE_RUN" = "true" ]; then
+            echo "force_run=true，跳过去重检查"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           TODAY=$(TZ=Asia/Shanghai date +%F)
           COUNT=$(gh run list --repo ${{ github.repository }} --workflow 00-daily-analysis.yml --limit 30 --json conclusion,createdAt \
             --jq "[.[] | select(.conclusion==\"success\") | select((.createdAt | fromdateiso8601 + 8*3600 | strftime(\"%Y-%m-%d\")) == \"$TODAY\")] | length")
@@ -475,6 +483,9 @@ jobs:
           MARKET_REVIEW_ENABLED: ${{ vars.MARKET_REVIEW_ENABLED || secrets.MARKET_REVIEW_ENABLED || 'true' }}
           ANALYSIS_DELAY: ${{ vars.ANALYSIS_DELAY || secrets.ANALYSIS_DELAY || '0' }}
           TRADING_DAY_CHECK_ENABLED: ${{ vars.TRADING_DAY_CHECK_ENABLED || secrets.TRADING_DAY_CHECK_ENABLED || 'true' }}
+          # 基本面阶段总时延预算（秒）。默认 8.0 会被 valuation + fundamental_bundle 耗尽，
+          # 排在最后的 capital_flow 拿不到预算直接失败（任子行资金数据缺失根因）。设 30 给足余量。
+          FUNDAMENTAL_STAGE_TIMEOUT_SECONDS: ${{ vars.FUNDAMENTAL_STAGE_TIMEOUT_SECONDS || secrets.FUNDAMENTAL_STAGE_TIMEOUT_SECONDS || '30' }}
           
           # ==========================================
           # 系统配置
